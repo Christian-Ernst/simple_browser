@@ -11,7 +11,7 @@ android {
         applicationId = "no.ernst.browser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
+        versionCode = 6
         versionName = "3.0"
     }
 

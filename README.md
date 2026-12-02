@@ -17,7 +17,9 @@ A fast, private Android browser for the Galaxy Tab S9 Ultra, built on Android Sy
 - Address bar suggestions from bookmarks and history
 - Ad and tracker blocker, can be turned off per site
 - Images button: every image on the page in a swipeable gallery with Save, Share and Save all
-- Bookmarks and history with search, find in page, desktop mode per tab, choice of search engine
+- Bookmarks and history with search, find in page, desktop or mobile site per tab, choice of search engine
+- Tab strip on wide screens, compact toolbar in split screen
+- Developer tools: Inspect element and Page log (JS errors, network errors, blocked requests), bundled jQuery fallback for CDN failures
 - Keyboard shortcuts: Ctrl+T/W/L/F/R/D, Ctrl+Tab, Alt+Left/Right, F5
 
 ## Build

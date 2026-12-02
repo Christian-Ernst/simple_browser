@@ -36,6 +36,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -86,8 +87,16 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : AppCompatActivity() {
 
     inner class Tab(val webView: WebView) {
-        var desktop = false
+        /** 0 = default, 1 = desktop site, 2 = forced mobile site (tablet UAs lack "Mobile"). */
+        var uaMode = 0
         var parent: Tab? = null
+        @Volatile var inspectRequested = false
+        /** Recent JS errors, network errors, blocked requests and pop-ups, for "Page log". */
+        val log = java.util.concurrent.ConcurrentLinkedDeque<String>()
+        fun addLog(line: String) {
+            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+            log.addLast("$ts  $line"); while (log.size > 300) log.pollFirst()
+        }
         var icon: Bitmap? = null
         var thumb: Bitmap? = null
         val blocked = AtomicInteger(0)
@@ -126,6 +135,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var findText: EditText
     private lateinit var findCount: TextView
     private lateinit var suggestions: SuggestionAdapter
+    private lateinit var tabStripRow: View
+    private lateinit var tabStrip: LinearLayout
+    private lateinit var tabScroll: android.widget.HorizontalScrollView
 
     private var mobileUserAgent = ""
     private var customView: View? = null
@@ -156,6 +168,10 @@ class MainActivity : AppCompatActivity() {
         findText = findViewById(R.id.findText)
         findCount = findViewById(R.id.findCount)
         progress.pivotX = 0f
+        tabStripRow = findViewById(R.id.tabStripRow)
+        tabStrip = findViewById(R.id.tabStrip)
+        tabScroll = findViewById(R.id.tabScroll)
+        findViewById<View>(R.id.stripNewTab).setOnClickListener { openNewTab() }
 
         setupUrlBar()
         findViewById<View>(R.id.btnBack).setOnClickListener { goBack(tab) }
@@ -171,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnStar.setOnClickListener { toggleBookmark() }
         setupFindBar()
+        applyWidth()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -197,6 +214,58 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncoming(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyWidth()
+    }
+
+    /** Wide screens get a tab strip; narrow ones (split screen, pop-up window) drop the less used buttons. */
+    private fun applyWidth() {
+        val w = resources.configuration.screenWidthDp
+        tabStripRow.visibility = if (w >= 840) View.VISIBLE else View.GONE
+        val roomy = if (w >= 600) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.btnForward).visibility = roomy
+        findViewById<View>(R.id.btnHome).visibility = roomy
+        renderTabStrip()
+    }
+
+    private fun renderTabStrip() {
+        if (!::tabStrip.isInitialized || tabStripRow.visibility != View.VISIBLE) return
+        tabStrip.removeAllViews()
+        tabs.forEachIndexed { i, t ->
+            val selected = i == current
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(2), 0)
+                background = if (selected) ContextCompat.getDrawable(context, R.drawable.chip_selected)
+                    else ContextCompat.getDrawable(context, selectableBg())
+                setOnClickListener { if (i != current) switchTo(i) }
+            }
+            val icon = ImageView(this)
+            if (t.icon != null) icon.setImageBitmap(t.icon) else {
+                icon.setImageResource(R.drawable.ic_search)
+                icon.imageTintList = ColorStateList.valueOf(color(R.color.text_dim))
+            }
+            chip.addView(icon, LinearLayout.LayoutParams(dp(16), dp(16)))
+            chip.addView(TextView(this).apply {
+                text = t.title; maxWidth = dp(190); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                textSize = 13f; setTextColor(color(if (selected) R.color.text else R.color.text_dim))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+            chip.addView(ImageButton(this).apply {
+                setImageResource(R.drawable.ic_close); background = null
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                contentDescription = "Close tab"
+                setOnClickListener { closeTab(i) }
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            tabStrip.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(4) })
+        }
+        tabScroll.post {
+            tabStrip.getChildAt(current)?.let { tabScroll.requestChildRectangleOnScreen(it, android.graphics.Rect(0, 0, it.width, it.height), false) }
+        }
     }
 
     private fun handleIncoming(intent: Intent?) {
@@ -235,7 +304,9 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = false
+            // Must be true, or window.open() returns null and onCreateWindow never fires, which breaks
+            // every button that opens a window from JavaScript. Pop-ups without a tap are still refused below.
+            javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
             allowContentAccess = false
             setGeolocationEnabled(false)
@@ -245,6 +316,13 @@ class MainActivity : AppCompatActivity() {
             WebSettingsCompat.setSafeBrowsingEnabled(wv.settings, true)
         }
         applyDarkPages(wv)
+        if (store.devTools) {
+            // Diagnostics for Page log / Inspect element (see DiagJs.kt), injected before the page's own scripts
+            wv.addJavascriptInterface(DiagBridge(t), "SBDiag")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(wv, DIAG_JS, setOf("*"))
+            }
+        }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !store.blockThirdPartyCookies)
 
@@ -252,10 +330,17 @@ class MainActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url
                 if (u.host == InternalPages.HOST) return serveInternal(request)
+                localLibrary(u.toString())?.let { asset ->
+                    t.addLog("LOCAL  served bundled $asset for $u")
+                    return WebResourceResponse("application/javascript", "utf-8", 200, "OK",
+                        mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "max-age=86400"),
+                        assets.open("lib/$asset"))
+                }
                 if (store.adBlock && !request.isForMainFrame && !store.isAdBlockOffFor(t.pageHost) &&
                     adBlocker.isBlocked(u.host)) {
                     t.blocked.incrementAndGet()
                     t.blockedUnsaved.incrementAndGet()
+                    t.addLog("BLOCKED  ${u.host}  ${u.toString().take(200)}")
                     return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
@@ -286,6 +371,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 t.blocked.set(0)
+                t.log.clear()
                 t.pageHost = Uri.parse(url).host
                 t.navUrl = url
                 if (Uri.parse(url).host != InternalPages.HOST) t.icon = favicon
@@ -303,9 +389,18 @@ class MainActivity : AppCompatActivity() {
                     store.addHistory(Entry(view.title ?: url, url))
                 }
                 store.addBlocked(t.blockedUnsaved.getAndSet(0))
+                if (store.devTools && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    view.evaluateJavascript(DIAG_JS, null)
+                }
+                renderTabStrip()
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                t.addLog("HTTP ${response.statusCode}  ${request.url.toString().take(200)}")
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                t.addLog("NET-ERR  ${error.description} (${error.errorCode})  ${request.url.toString().take(200)}")
                 if (!request.isForMainFrame) return
                 val desc = error.description?.toString() ?: ""
                 if (t.upgradeTo != null && !t.upgradeCommitted) { showInsecure(t, t.upgradeFrom!!); return }
@@ -341,6 +436,16 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (t === tabOrNull()) updateChrome()
+                renderTabStrip()
+            }
+
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                val lvl = m.messageLevel()
+                if (lvl == android.webkit.ConsoleMessage.MessageLevel.ERROR || lvl == android.webkit.ConsoleMessage.MessageLevel.WARNING) {
+                    val src = m.sourceId()?.substringAfterLast('/')?.take(60) ?: ""
+                    t.addLog("$lvl  ${m.message().take(300)}  ($src:${m.lineNumber()})")
+                }
+                return false
             }
 
             override fun onReceivedIcon(view: WebView, icon: Bitmap) {
@@ -351,7 +456,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                if (!isUserGesture) { toast("Pop-up blocked"); return false }
+                if (!isUserGesture) { t.addLog("POPUP BLOCKED (no tap)"); toast("Pop-up blocked"); return false }
                 val nt = addTab(null)
                 nt.parent = t
                 (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
@@ -773,7 +878,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateTabCount() { tabCount.text = if (tabs.size > 99) ":D" else tabs.size.toString() }
+    private fun updateTabCount() {
+        tabCount.text = if (tabs.size > 99) ":D" else tabs.size.toString()
+        renderTabStrip()
+    }
 
     private fun focusUrlBar() {
         urlBar.requestFocus()
@@ -866,10 +974,12 @@ class MainActivity : AppCompatActivity() {
         item(R.drawable.ic_open_in, "Open in another app") { tab.url?.takeIf { it.startsWith("http") }?.let {
             try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(it)), "Open with")) }
             catch (e: Exception) { toast("No app found") } } }
-        toggle(R.drawable.ic_desktop, "Desktop site", tab.desktop) { on ->
-            tab.desktop = on
-            tab.webView.settings.userAgentString = if (on) DESKTOP_UA else mobileUserAgent
-            tab.webView.reload()
+        toggle(R.drawable.ic_desktop, "Desktop site", tab.uaMode == 1) { on -> popup.dismiss(); setUaMode(if (on) 1 else 0) }
+        toggle(R.drawable.ic_phone, "Mobile site", tab.uaMode == 2) { on -> popup.dismiss(); setUaMode(if (on) 2 else 0) }
+        if (store.devTools) {
+            divider()
+            item(R.drawable.ic_inspect, "Inspect element") { startInspect() }
+            item(R.drawable.ic_log, "Page log (${tab.log.size})") { diagnosePage() }
         }
         divider()
         item(R.drawable.ic_settings, "Settings") { showSettings() }
@@ -1062,6 +1172,9 @@ class MainActivity : AppCompatActivity() {
         col.addView(switchRow("Dark websites in dark mode", "Darkens sites without their own dark theme when the tablet is in dark mode.", store.darkPages) { on ->
             store.darkPages = on
             tabs.forEach { applyDarkPages(it.webView) }
+        })
+        col.addView(switchRow("Developer tools", "Adds Inspect element and Page log to the menu, for finding out why a button or page doesn't work. Applies to tabs you open afterwards.", store.devTools) {
+            store.devTools = it
         })
         col.addView(divider())
         val dialog = sheet(col)
@@ -1271,7 +1384,8 @@ class MainActivity : AppCompatActivity() {
         val r = t.webView.hitTestResult
         val extra = r.extra ?: return false
         when (r.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu(t, extra)
+            WebView.HitTestResult.SRC_ANCHOR_TYPE ->
+                if (extra.startsWith("javascript:", ignoreCase = true)) return false else linkMenu(t, extra)
             WebView.HitTestResult.IMAGE_TYPE -> imageMenu(t, extra, null)
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                 val msg = Handler(Looper.getMainLooper()) { m -> imageMenu(t, extra, m.data.getString("url")); true }.obtainMessage()
@@ -1328,6 +1442,81 @@ class MainActivity : AppCompatActivity() {
             })
         }
     }
+
+    // ================================================================== site modes & diagnostics
+
+    private fun setUaMode(mode: Int) {
+        tab.uaMode = mode
+        tab.webView.settings.userAgentString = when (mode) {
+            1 -> DESKTOP_UA
+            2 -> if (mobileUserAgent.contains(" Mobile")) mobileUserAgent else mobileUserAgent.replace(" Safari/", " Mobile Safari/")
+            else -> mobileUserAgent
+        }
+        toast(when (mode) { 1 -> "Showing the desktop site"; 2 -> "Showing the mobile site"; else -> "Showing the default site" })
+        tab.webView.reload()
+    }
+
+    inner class DiagBridge(private val t: Tab) {
+        @JavascriptInterface fun log(type: String, msg: String) { t.addLog("JS ${type.uppercase()}  $msg") }
+        @JavascriptInterface fun inspect(report: String) {
+            // Only show a report the user asked for; a page can't pop dialogs on its own
+            if (!t.inspectRequested) return
+            t.inspectRequested = false
+            runOnUiThread { showText("Inspect element", report) }
+        }
+    }
+
+    private fun startInspect() {
+        if (!store.devTools) return
+        tab.inspectRequested = true
+        tab.webView.evaluateJavascript(DIAG_JS, null) // make sure it's present (no-op if already injected)
+        tab.webView.evaluateJavascript("window.__sbdInspect && window.__sbdInspect()", null)
+        toast("Tap the element you want to inspect")
+    }
+
+    private fun diagnosePage() {
+        val pkg = WebViewCompat.getCurrentWebViewPackage(this)
+        val appVersion = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        val head = buildString {
+            appendLine("NORDLYS PAGE LOG  (app $appVersion)")
+            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
+            appendLine("WebView: ${pkg?.packageName} ${pkg?.versionName}")
+            appendLine("Screen: ${resources.configuration.screenWidthDp}x${resources.configuration.screenHeightDp} dp")
+            appendLine("Site mode: " + when (tab.uaMode) { 1 -> "desktop"; 2 -> "forced mobile"; else -> "default" })
+            appendLine("Ad blocking: ${if (store.adBlock && !store.isAdBlockOffFor(tab.pageHost)) "on" else "off"} (${tab.blocked.get()} requests blocked on this page)")
+            appendLine("Third-party cookies: ${if (store.blockThirdPartyCookies) "blocked" else "allowed"}")
+            appendLine("URL: ${tab.url}")
+            appendLine("User agent: ${tab.webView.settings.userAgentString}")
+        }
+        val js = "(function(){return 'Viewport '+innerWidth+'x'+innerHeight+' css px, dpr '+devicePixelRatio+" +
+            "', hover:'+matchMedia('(hover:hover)').matches+', pointer-fine:'+matchMedia('(pointer:fine)').matches+" +
+            "', diagnostics script: '+(window.__sbd?'loaded':'MISSING')})()"
+        tab.webView.evaluateJavascript(js) { v ->
+            val page = try { JSONArray("[$v]").getString(0) } catch (e: Exception) { v }
+            val log = tab.log.toList().ifEmpty { listOf("(empty)") }.joinToString("\n")
+            showText("Page log", head + page + "\n\nLOG (taps, window.open, requests, errors, blocked):\n" + log)
+        }
+    }
+
+    private fun showText(title: String, text: String) {
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(android.widget.ScrollView(this).apply { setPadding(dp(20), 0, dp(20), 0); addView(tv) })
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ -> copy(text) }
+            .setNegativeButton("Share") { _, _ -> shareText(text, title) }
+            .show()
+    }
+
+    /** Bundled copy for jQuery 3.x CDN requests, so pages work even when the CDN is unreachable or blocked. */
+    private fun localLibrary(url: String): String? = if (JQUERY_CDN.containsMatchIn(url)) "jquery-3.7.1.min.js" else null
 
     // ================================================================== keyboard shortcuts
 
@@ -1386,6 +1575,11 @@ class MainActivity : AppCompatActivity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     companion object {
+        private val JQUERY_CDN = Regex(
+            "^https?://(ajax\\.googleapis\\.com/ajax/libs/jquery/3\\.[0-9.]+/jquery(\\.min)?\\.js" +
+            "|code\\.jquery\\.com/jquery-3\\.[0-9.]+(\\.min)?\\.js" +
+            "|cdnjs\\.cloudflare\\.com/ajax/libs/jquery/3\\.[0-9.]+/jquery(\\.min)?\\.js" +
+            "|cdn\\.jsdelivr\\.net/npm/jquery@3[0-9.]*/dist/jquery(\\.min)?\\.js)(\\?.*)?$")
         const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }

@@ -36,6 +36,8 @@ class Store(context: Context) {
         set(v) { field = v; prefs.edit().putBoolean("block_3p_cookies", v).apply() }
     @Volatile var darkPages = prefs.getBoolean("dark_pages", true)
         set(v) { field = v; prefs.edit().putBoolean("dark_pages", v).apply() }
+    @Volatile var devTools = prefs.getBoolean("dev_tools", true)
+        set(v) { field = v; prefs.edit().putBoolean("dev_tools", v).apply() }
     @Volatile var engine: SearchEngine = SearchEngine.values().firstOrNull { it.name == prefs.getString("engine", null) }
         ?: SearchEngine.DUCKDUCKGO
         set(v) { field = v; prefs.edit().putString("engine", v.name).apply() }
