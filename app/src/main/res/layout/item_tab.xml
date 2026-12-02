@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/card" android:layout_width="match_parent" android:layout_height="wrap_content"
+    app:cardBackgroundColor="#1C2A40" app:cardCornerRadius="16dp" app:cardElevation="0dp"
+    app:strokeColor="@color/aurora_green" app:strokeWidth="0dp">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
+            android:gravity="center_vertical" android:orientation="horizontal"
+            android:paddingStart="12dp" android:paddingEnd="2dp">
+
+            <ImageView android:id="@+id/tabIcon" android:layout_width="18dp" android:layout_height="18dp"
+                android:importantForAccessibility="no" />
+
+            <TextView android:id="@+id/tabTitle" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_marginStart="10dp" android:layout_weight="1" android:ellipsize="end"
+                android:maxLines="1" android:textColor="#E8EEF6" android:textSize="14sp" />
+
+            <ImageButton android:id="@+id/tabClose" android:layout_width="40dp" android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Close tab"
+                android:focusable="false" android:src="@drawable/ic_close" app:tint="#C9D4E2" />
+        </LinearLayout>
+
+        <ImageView android:id="@+id/tabThumb" android:layout_width="match_parent" android:layout_height="180dp"
+            android:background="#24344F" android:importantForAccessibility="no" android:scaleType="centerCrop" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

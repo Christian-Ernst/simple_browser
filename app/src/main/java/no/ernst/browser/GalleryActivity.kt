@@ -36,7 +36,11 @@ class GalleryActivity : AppCompatActivity() {
             useWideViewPort = false
             if (userAgent != null) userAgentString = userAgent
         }
-        webView.webViewClient = WebViewClient()
+        // The gallery page only shows images: block any navigation away from it
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
+        }
+        with(webView.settings) { allowFileAccess = false; allowContentAccess = false }
         webView.webChromeClient = android.webkit.WebChromeClient() // needed for confirm() dialogs
         webView.addJavascriptInterface(Bridge(pageUrl, userAgent), "Android")
 
@@ -57,21 +61,24 @@ class GalleryActivity : AppCompatActivity() {
     /** Called from the gallery page's buttons. */
     inner class Bridge(private val pageUrl: String, private val userAgent: String?) {
         @JavascriptInterface
-        fun save(url: String) = runOnUiThread { Downloads.start(this@GalleryActivity, url, userAgent, pageUrl) }
+        fun save(url: String) = runOnUiThread {
+            if (url.startsWith("http")) Downloads.start(this@GalleryActivity, url, userAgent, pageUrl)
+        }
 
         @JavascriptInterface
         fun saveAll(json: String) = runOnUiThread {
             val arr = JSONArray(json)
             var ok = 0
             for (i in 0 until arr.length()) {
-                if (Downloads.start(this@GalleryActivity, arr.getString(i), userAgent, pageUrl, quiet = true)) ok++
+                val u = arr.getString(i)
+                if (u.startsWith("http") && Downloads.start(this@GalleryActivity, u, userAgent, pageUrl, quiet = true)) ok++
             }
             android.widget.Toast.makeText(this@GalleryActivity, "Downloading $ok images to Downloads", android.widget.Toast.LENGTH_LONG).show()
         }
 
         @JavascriptInterface
         fun share(url: String) = runOnUiThread {
-            startActivity(Intent.createChooser(
+            if (url.startsWith("http")) startActivity(Intent.createChooser(
                 Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Share image link"))
         }
     }
@@ -91,23 +98,24 @@ class GalleryActivity : AppCompatActivity() {
 <html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  html, body { margin: 0; background: #111; color: #ddd; font-family: sans-serif; }
-  #bar { position: sticky; top: 0; z-index: 2; background: #111; padding: 10px 12px; font-size: 15px; }
-  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px; padding: 4px; }
-  #grid img { width: 100%; height: 180px; object-fit: cover; background: #222; display: block; }
+  html, body { margin: 0; background: #0E1726; color: #E8EEF6; font-family: system-ui, sans-serif; }
+  #bar { position: sticky; top: 0; z-index: 2; background: #0E1726ee; padding: 14px 20px; font-size: 16px; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; padding: 6px 20px 40px; }
+  #grid img { width: 100%; height: 200px; object-fit: cover; background: #1C2A40; display: block; border-radius: 12px; }
   #grid .gone { display: none; }
-  #viewer { display: none; position: fixed; inset: 0; background: #000; z-index: 5;
+  #viewer { display: none; position: fixed; inset: 0; background: #070D18; z-index: 5;
             overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; white-space: nowrap; }
   #viewer.open { display: block; }
   .slide { display: inline-flex; width: 100vw; height: 100vh; scroll-snap-align: center;
            align-items: center; justify-content: center; vertical-align: top; }
   .slide img { max-width: 100vw; max-height: 100vh; object-fit: contain; }
-  #count { position: fixed; top: 10px; right: 14px; z-index: 6; background: rgba(0,0,0,.6);
-           padding: 4px 10px; border-radius: 12px; display: none; }
+  #count { position: fixed; top: 14px; right: 18px; z-index: 6; background: #0E1726cc;
+           padding: 6px 12px; border-radius: 14px; display: none; font-variant-numeric: tabular-nums; }
   #viewer.open ~ #count { display: block; }
   #bar { display: flex; align-items: center; gap: 12px; }
   #bar span { flex: 1; }
-  button { background: #333; color: #eee; border: 0; border-radius: 16px; padding: 8px 14px; font-size: 14px; }
+  button { background: #1C2A40; color: #E8EEF6; border: 0; border-radius: 22px; padding: 11px 20px; font: inherit; font-size: 15px; }
+  #all, #tools button:first-child { background: #46E0A0; color: #06281A; font-weight: 600; }
   #tools { position: fixed; bottom: 18px; left: 0; right: 0; z-index: 6; display: none; justify-content: center; gap: 12px; }
   #viewer.open ~ #tools { display: flex; }
 </style></head>

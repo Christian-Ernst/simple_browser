@@ -1,0 +1,15 @@
+<resources>
+    <color name="chrome">#EEF2F7</color>
+    <color name="pill">#DFE6EF</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="text">#16202E</color>
+    <color name="text_dim">#5C6B7E</color>
+    <color name="icon">#2A3646</color>
+    <color name="accent">#0F9D6A</color>
+    <color name="warn">#C2410C</color>
+    <color name="divider">#D3DBE5</color>
+    <color name="aurora_green">#46E0A0</color>
+    <color name="aurora_violet">#9A86FF</color>
+    <color name="aurora_rose">#FF7EB6</color>
+    <color name="polar">#0E1726</color>
+</resources>

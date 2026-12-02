@@ -1,18 +1,25 @@
-# Simple Browser
+# Nordlys
 
-Fast, minimal Android browser (WebView) for the Galaxy Tab S9 Ultra.
+A fast, private Android browser for the Galaxy Tab S9 Ultra, built on Android System WebView (Chromium).
 
-- **Tabs** – tab switcher, links with target=_blank open in a new tab, open tabs are restored on restart
-- **Start page** – search box, bookmark tiles and recently visited sites
-- **Bookmarks** (star next to the address bar) and **history**
-- **Ad/tracker blocker** – built-in host list, on by default, toggle in the menu
-- **Pop-up blocker** – only windows opened by a tap are allowed
-- **Images** – pulls every image on the page into a grid; full-screen swipe/zoom view with Save, Share and Save all
-- **Long-press** links and images – new tab, background tab, copy, share, save
-- **Find in page**, share page, open in other app, desktop-site toggle per tab
-- **Downloads** go to the Downloads folder with a notification
-- Dark pages when the system is in dark mode, fullscreen video, clear browsing data
+**Security**
+- HTTPS-first: plain `http://` sites are upgraded to HTTPS; if a site has no secure version you get a warning page before it opens
+- Padlock / "Not secure" indicator, site info sheet with certificate details
+- Certificate errors are never bypassed
+- Links that open other apps are sanitised (no targeting of specific app components) and need confirmation unless you tapped them
+- Downloads ask first, with an extra warning for APK files
+- Google Safe Browsing on, third-party cookies blocked by default, no file/content/location access for websites
+- Pop-ups only open when you tapped something
+
+**Features**
+- Tabs with a thumbnail tab switcher; open tabs are restored
+- Start page with clock, search, your bookmarks and recently visited sites
+- Address bar suggestions from bookmarks and history
+- Ad and tracker blocker, can be turned off per site
+- Images button: every image on the page in a swipeable gallery with Save, Share and Save all
+- Bookmarks and history with search, find in page, desktop mode per tab, choice of search engine
+- Keyboard shortcuts: Ctrl+T/W/L/F/R/D, Ctrl+Tab, Alt+Left/Right, F5
 
 ## Build
 
-GitHub Actions builds the APK on every push to `main` (Actions → Build APK → artifact `SimpleBrowser-apk`).
+`gradle :app:assembleDebug`, or GitHub Actions on every push to `main`.
