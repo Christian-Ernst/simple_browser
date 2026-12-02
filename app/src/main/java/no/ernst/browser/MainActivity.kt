@@ -20,6 +20,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -41,6 +42,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
@@ -49,11 +51,15 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : AppCompatActivity() {
 
     inner class Tab(val webView: WebView) {
-        var desktop = false
+        /** 0 = WebView default, 1 = desktop UA, 2 = forced mobile UA (adds "Mobile", which tablets omit). */
+        var uaMode = 0
         val blocked = AtomicInteger(0)
         /** Recent JS errors/warnings, blocked requests and blocked pop-ups, for "Page log". */
         val log = java.util.concurrent.ConcurrentLinkedDeque<String>()
-        fun addLog(line: String) { log.addLast(line); while (log.size > 200) log.pollFirst() }
+        fun addLog(line: String) {
+            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+            log.addLast("$ts  $line"); while (log.size > 300) log.pollFirst()
+        }
         val title: String get() = webView.title?.takeIf { it.isNotBlank() } ?: displayUrl(webView.url) .ifEmpty { "Start page" }
     }
 
@@ -173,6 +179,12 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
 
+        // Diagnostics: bridge + script that runs before the page's own scripts (see DiagJs.kt)
+        wv.addJavascriptInterface(DiagBridge(t), "SBDiag")
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(wv, DIAG_JS, setOf("*"))
+        }
+
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
@@ -208,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(DIAG_JS, null) // fallback when document-start injection isn't supported; no-op otherwise
                 if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.GONE; updateTabsButton() }
                 if (!url.startsWith(START_URL)) store.addHistory(Entry(view.title ?: url, url))
             }
@@ -394,10 +407,12 @@ class MainActivity : AppCompatActivity() {
         m.add(0, 4, 3, "Find in page")
         m.add(0, 5, 4, "Share page")
         m.add(0, 6, 5, "Open in other app")
-        m.add(0, 7, 6, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
+        m.add(0, 7, 6, "Desktop site").apply { isCheckable = true; isChecked = tab.uaMode == 1 }
+        m.add(0, 11, 6, "Force mobile site").apply { isCheckable = true; isChecked = tab.uaMode == 2 }
         m.add(0, 8, 7, "Block ads (${tab.blocked.get()} blocked here)").apply { isCheckable = true; isChecked = store.adBlock }
         m.add(0, 9, 8, "Clear browsing data")
-        m.add(0, 10, 9, "Page log (${tab.log.size})")
+        m.add(0, 12, 9, "Inspect element (tap it next)")
+        m.add(0, 10, 10, "Diagnose page (${tab.log.size} log lines)")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> { newTab(START_URL); focusUrlBar() }
@@ -409,20 +424,84 @@ class MainActivity : AppCompatActivity() {
                     try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(it)), "Open with")) }
                     catch (e: Exception) { toast("No app found") }
                 }
-                7 -> toggleDesktop()
+                7 -> setUaMode(if (tab.uaMode == 1) 0 else 1)
+                11 -> setUaMode(if (tab.uaMode == 2) 0 else 2)
+                12 -> startInspect()
                 8 -> { store.adBlock = !store.adBlock; toast(if (store.adBlock) "Ad blocking on" else "Ad blocking off"); tab.webView.reload() }
                 9 -> confirmClearData()
-                10 -> showPageLog()
+                10 -> diagnosePage()
             }
             true
         }
         popup.show()
     }
 
-    private fun toggleDesktop() {
-        tab.desktop = !tab.desktop
-        tab.webView.settings.userAgentString = if (tab.desktop) DESKTOP_UA else mobileUserAgent
+    private fun setUaMode(mode: Int) {
+        tab.uaMode = mode
+        tab.webView.settings.userAgentString = when (mode) {
+            1 -> DESKTOP_UA
+            2 -> forcedMobileUa()
+            else -> mobileUserAgent
+        }
+        toast(when (mode) { 1 -> "Desktop site"; 2 -> "Forced mobile site"; else -> "Default site" })
         tab.webView.reload()
+    }
+
+    /** Tablets' WebView UA lacks the "Mobile" token, so sites serve their tablet/desktop layout. */
+    private fun forcedMobileUa(): String =
+        if (mobileUserAgent.contains(" Mobile")) mobileUserAgent
+        else mobileUserAgent.replace(" Safari/", " Mobile Safari/")
+
+    // ------------------------------------------------------------------ diagnostics
+
+    inner class DiagBridge(private val t: Tab) {
+        @JavascriptInterface fun log(type: String, msg: String) { t.addLog("JS ${type.uppercase()}  $msg") }
+        @JavascriptInterface fun inspect(report: String) { runOnUiThread { showText("Inspect element", report) } }
+    }
+
+    private fun startInspect() {
+        tab.webView.evaluateJavascript(DIAG_JS, null) // make sure it's present (no-op if already injected)
+        tab.webView.evaluateJavascript("window.__sbdInspect && window.__sbdInspect()", null)
+        toast("Tap the button you want to inspect")
+    }
+
+    private fun diagnosePage() {
+        val pkg = WebViewCompat.getCurrentWebViewPackage(this)
+        val head = buildString {
+            appendLine("SIMPLE BROWSER DIAGNOSTICS  (app ${BuildConfig.VERSION_NAME})")
+            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
+            appendLine("WebView: ${pkg?.packageName} ${pkg?.versionName}")
+            appendLine("Screen: ${resources.configuration.screenWidthDp}x${resources.configuration.screenHeightDp} dp, smallest ${resources.configuration.smallestScreenWidthDp} dp")
+            appendLine("Site mode: " + when (tab.uaMode) { 1 -> "desktop"; 2 -> "forced mobile"; else -> "default" })
+            appendLine("Ad blocking: ${if (store.adBlock) "ON" else "off"} (${tab.blocked.get()} requests blocked on this page)")
+            appendLine("URL: ${tab.webView.url}")
+            appendLine("User agent: ${tab.webView.settings.userAgentString}")
+        }
+        val js = "(function(){return 'Viewport '+innerWidth+'x'+innerHeight+' css px, dpr '+devicePixelRatio+" +
+            "', hover:'+matchMedia('(hover:hover)').matches+', pointer-fine:'+matchMedia('(pointer:fine)').matches+" +
+            "', diagnostics script: '+(window.__sbd?'loaded':'MISSING')})()"
+        tab.webView.evaluateJavascript(js) { v ->
+            val page = try { JSONArray("[$v]").getString(0) } catch (e: Exception) { v }
+            val log = tab.log.toList().ifEmpty { listOf("(empty)") }.joinToString("\n")
+            showText("Diagnose page", head + page + "\n\nLOG (taps, window.open, requests, errors, blocked):\n" + log)
+        }
+    }
+
+    private fun showText(title: String, text: String) {
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(android.widget.ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ -> copy(text) }
+            .setNegativeButton("Share") { _, _ -> shareText(text, title) }
+            .show()
     }
 
     private fun toggleBookmark() {
@@ -477,25 +556,6 @@ class MainActivity : AppCompatActivity() {
             true
         }
         dialog.show()
-    }
-
-    private fun showPageLog() {
-        val lines = tab.log.toList()
-        val text = if (lines.isEmpty()) "No errors, blocked requests or blocked pop-ups on this page."
-            else lines.joinToString("\n\n")
-        val tv = TextView(this).apply {
-            this.text = text
-            setTextIsSelectable(true)
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Page log")
-            .setView(android.widget.ScrollView(this).apply { addView(tv) })
-            .setPositiveButton("Close", null)
-            .setNeutralButton("Copy") { _, _ -> copy(text) }
-            .show()
     }
 
     private fun confirmClearData() {
