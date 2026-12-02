@@ -51,6 +51,9 @@ class MainActivity : AppCompatActivity() {
     inner class Tab(val webView: WebView) {
         var desktop = false
         val blocked = AtomicInteger(0)
+        /** Recent JS errors/warnings, blocked requests and blocked pop-ups, for "Page log". */
+        val log = java.util.concurrent.ConcurrentLinkedDeque<String>()
+        fun addLog(line: String) { log.addLast(line); while (log.size > 200) log.pollFirst() }
         val title: String get() = webView.title?.takeIf { it.isNotBlank() } ?: displayUrl(webView.url) .ifEmpty { "Start page" }
     }
 
@@ -158,7 +161,10 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = false
+            // Must be true or window.open() silently returns null and onCreateWindow never fires,
+            // which breaks every button that opens a window via JS. Pop-ups without a user tap
+            // are still refused in onCreateWindow below.
+            javaScriptCanOpenWindowsAutomatically = true
         }
         if (mobileUserAgent.isEmpty()) mobileUserAgent = wv.settings.userAgentString
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
@@ -175,6 +181,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (store.adBlock && !request.isForMainFrame && adBlocker.isBlocked(url.host)) {
                     t.blocked.incrementAndGet()
+                    t.addLog("BLOCKED  ${url.host}  ${url.toString().take(200)}")
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
@@ -196,6 +203,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 t.blocked.set(0)
+                t.log.clear()
                 if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.VISIBLE }
             }
 
@@ -217,7 +225,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                if (!isUserGesture) { toast("Pop-up blocked"); return false }
+                if (!isUserGesture) {
+                    t.addLog("POPUP BLOCKED (no tap)")
+                    toast("Pop-up blocked")
+                    return false
+                }
                 val nt = newTab(null)
                 (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
                 resultMsg.sendToTarget()
@@ -239,6 +251,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onHideCustomView() = exitFullscreen()
+
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                val lvl = m.messageLevel()
+                if (lvl == android.webkit.ConsoleMessage.MessageLevel.ERROR || lvl == android.webkit.ConsoleMessage.MessageLevel.WARNING) {
+                    val src = m.sourceId()?.substringAfterLast('/')?.take(60) ?: ""
+                    t.addLog("$lvl  ${m.message().take(300)}  ($src:${m.lineNumber()})")
+                }
+                return false
+            }
         }
 
         wv.setDownloadListener { url, ua, contentDisposition, mime, _ ->
@@ -376,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         m.add(0, 7, 6, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
         m.add(0, 8, 7, "Block ads (${tab.blocked.get()} blocked here)").apply { isCheckable = true; isChecked = store.adBlock }
         m.add(0, 9, 8, "Clear browsing data")
+        m.add(0, 10, 9, "Page log (${tab.log.size})")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> { newTab(START_URL); focusUrlBar() }
@@ -390,6 +412,7 @@ class MainActivity : AppCompatActivity() {
                 7 -> toggleDesktop()
                 8 -> { store.adBlock = !store.adBlock; toast(if (store.adBlock) "Ad blocking on" else "Ad blocking off"); tab.webView.reload() }
                 9 -> confirmClearData()
+                10 -> showPageLog()
             }
             true
         }
@@ -456,6 +479,25 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun showPageLog() {
+        val lines = tab.log.toList()
+        val text = if (lines.isEmpty()) "No errors, blocked requests or blocked pop-ups on this page."
+            else lines.joinToString("\n\n")
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextIsSelectable(true)
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Page log")
+            .setView(android.widget.ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ -> copy(text) }
+            .show()
+    }
+
     private fun confirmClearData() {
         AlertDialog.Builder(this)
             .setTitle("Clear browsing data?")
@@ -508,7 +550,8 @@ class MainActivity : AppCompatActivity() {
         val r = t.webView.hitTestResult
         val extra = r.extra ?: return false
         when (r.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu(extra)
+            WebView.HitTestResult.SRC_ANCHOR_TYPE ->
+                if (extra.startsWith("javascript:", ignoreCase = true)) return false else linkMenu(extra)
             WebView.HitTestResult.IMAGE_TYPE -> imageMenu(extra, null)
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                 val msg = Handler(Looper.getMainLooper()) { m ->
