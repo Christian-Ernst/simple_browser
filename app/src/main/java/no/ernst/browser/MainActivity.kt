@@ -521,20 +521,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeTab(index: Int) {
-        val t = tabs.removeAt(index)
-        container.removeView(t.webView)
-        t.webView.destroy()
+        if (index !in tabs.indices) return
+        val oldCurrent = current
+        val t = tabs[index]
+        // Detach "current" before touching the views: removing the focused WebView moves focus to
+        // the address bar, whose listener must not see an index that no longer exists.
+        current = -1
+        tabs.removeAt(index)
         tabs.forEach { if (it.parent === t) it.parent = null }
-        if (tabs.isEmpty()) { current = -1; addTab(InternalPages.BASE); return }
+        container.removeView(t.webView)
+        main.post { t.webView.destroy() } // after the view is fully detached and pending callbacks ran
+        if (tabs.isEmpty()) { addTab(InternalPages.BASE); return }
         val parentIndex = t.parent?.let { tabs.indexOf(it) } ?: -1
         val next = when {
-            index == current && parentIndex >= 0 -> parentIndex
-            index < current -> current - 1
-            index == current -> index.coerceAtMost(tabs.size - 1)
-            else -> current
+            index == oldCurrent && parentIndex >= 0 -> parentIndex
+            index < oldCurrent -> oldCurrent - 1
+            index == oldCurrent -> index.coerceAtMost(tabs.size - 1)
+            else -> oldCurrent
         }
-        current = -1
-        switchTo(next)
+        switchTo(next.coerceIn(0, tabs.size - 1))
     }
 
     private fun capture(t: Tab) {
@@ -586,8 +591,9 @@ class MainActivity : AppCompatActivity() {
         updateTitle()
         dialog.findViewById<View>(R.id.closeSwitcher).setOnClickListener { dialog.dismiss() }
         dialog.findViewById<View>(R.id.closeAll).setOnClickListener {
-            tabs.toList().forEach { it.webView.destroy() }
-            tabs.clear(); current = -1; container.removeAllViews()
+            val closing = tabs.toList()
+            current = -1; tabs.clear(); container.removeAllViews()
+            main.post { closing.forEach { it.webView.destroy() } }
             addTab(InternalPages.BASE)
             dialog.dismiss()
         }
@@ -796,8 +802,9 @@ class MainActivity : AppCompatActivity() {
             if (actionId == EditorInfo.IME_ACTION_GO || enter) { load(urlBar.text.toString()); true } else false
         }
         urlBar.setOnFocusChangeListener { _, hasFocus ->
+            val t = tabOrNull() ?: return@setOnFocusChangeListener
             if (hasFocus) {
-                urlBar.setText(fullUrl(tab.url), false)
+                urlBar.setText(fullUrl(t.url), false)
                 urlBar.post { urlBar.selectAll() }
                 notSecure.visibility = View.GONE
             } else {
@@ -1343,8 +1350,9 @@ class MainActivity : AppCompatActivity() {
         findText.setOnEditorActionListener { _, _, _ -> tab.webView.findNext(true); hideKeyboard(findText); true }
         findText.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
+                val wv = tabOrNull()?.webView ?: return
                 val q = s?.toString() ?: ""
-                if (q.isEmpty()) { tab.webView.clearMatches(); findCount.text = "" } else tab.webView.findAllAsync(q)
+                if (q.isEmpty()) { wv.clearMatches(); findCount.text = "" } else wv.findAllAsync(q)
             }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
