@@ -16,11 +16,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+      # Android SDK is preinstalled on ubuntu-latest; fetch Gradle directly
+      # (no third-party actions, in case the account only allows GitHub-owned ones)
+      - name: Install Gradle
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q gradle-8.9-bin.zip -d "$HOME"
+          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
