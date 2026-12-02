@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/findBar"
+    android:layout_width="match_parent" android:layout_height="52dp"
+    android:background="@color/bar" android:gravity="center_vertical" android:orientation="horizontal"
+    android:paddingStart="8dp" android:paddingEnd="6dp" android:visibility="gone">
+
+    <EditText android:id="@+id/findText"
+        android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1"
+        android:background="@drawable/bg_pill" android:paddingStart="16dp" android:paddingEnd="16dp"
+        android:hint="Find in page" android:imeOptions="actionSearch"
+        android:inputType="text" android:singleLine="true"
+        android:textColor="@color/text" android:textColorHint="@color/textDim" />
+
+    <TextView android:id="@+id/findCount"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:minWidth="48dp" android:gravity="center" android:textColor="@color/textDim" />
+
+    <ImageButton android:id="@+id/findPrev" style="@style/BarButton"
+        android:contentDescription="Previous" android:src="@drawable/ic_up" />
+    <ImageButton android:id="@+id/findNext" style="@style/BarButton"
+        android:contentDescription="Next" android:src="@drawable/ic_down" />
+    <ImageButton android:id="@+id/findClose" style="@style/BarButton"
+        android:contentDescription="Close" android:src="@drawable/ic_close" />
+</LinearLayout>

@@ -1,0 +1,11 @@
+<resources>
+    <color name="bar">#1D1F24</color>
+    <color name="field">#2C2F36</color>
+    <color name="chip">#2C2F36</color>
+    <color name="chipSelected">#3A3E47</color>
+    <color name="icon">#D7DAE2</color>
+    <color name="text">#EEF0F5</color>
+    <color name="textDim">#9AA0AE</color>
+    <color name="accent">#8AB4F8</color>
+    <color name="divider">#2E3138</color>
+</resources>

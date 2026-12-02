@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wide layout (tablets, >= 600dp): tab strip + one toolbar row -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/bar" android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="44dp"
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:paddingStart="6dp" android:paddingEnd="4dp" android:paddingTop="6dp">
+        <HorizontalScrollView android:id="@+id/tabScroll"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:scrollbars="none" android:fillViewport="false">
+            <LinearLayout android:id="@+id/tabStrip"
+                android:layout_width="wrap_content" android:layout_height="match_parent"
+                android:gravity="center_vertical" android:orientation="horizontal" />
+        </HorizontalScrollView>
+        <ImageButton android:id="@+id/btnNewTab" style="@style/BarButton"
+            android:layout_width="38dp" android:layout_height="38dp" android:padding="8dp"
+            android:contentDescription="New tab" android:tooltipText="New tab" android:src="@drawable/ic_add" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="56dp"
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:paddingStart="6dp" android:paddingEnd="6dp">
+        <ImageButton android:id="@+id/btnBack" style="@style/BarButton"
+            android:contentDescription="Back" android:tooltipText="Back" android:src="@drawable/ic_back" />
+        <ImageButton android:id="@+id/btnForward" style="@style/BarButton"
+            android:contentDescription="Forward" android:tooltipText="Forward" android:src="@drawable/ic_forward" />
+        <ImageButton android:id="@+id/btnReload" style="@style/BarButton"
+            android:contentDescription="Reload" android:tooltipText="Reload" android:src="@drawable/ic_reload" />
+        <ImageButton android:id="@+id/btnHome" style="@style/BarButton"
+            android:contentDescription="Start page" android:tooltipText="Start page" android:src="@drawable/ic_home" />
+        <include layout="@layout/part_url" />
+        <ImageButton android:id="@+id/btnImages" style="@style/BarButton"
+            android:contentDescription="Image gallery" android:tooltipText="Image gallery" android:src="@drawable/ic_images" />
+        <include layout="@layout/part_tabcount" />
+        <ImageButton android:id="@+id/btnMenu" style="@style/BarButton"
+            android:contentDescription="Menu" android:tooltipText="Menu" android:src="@drawable/ic_more" />
+    </LinearLayout>
+
+    <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent" android:layout_height="2dp"
+        android:max="100" android:progressTint="@color/accent" android:progressBackgroundTint="@android:color/transparent"
+        android:visibility="invisible" />
+
+    <include layout="@layout/part_find" />
+
+    <FrameLayout android:id="@+id/webContainer"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+</LinearLayout>

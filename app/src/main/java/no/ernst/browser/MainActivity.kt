@@ -72,8 +72,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var container: FrameLayout
     private lateinit var urlBar: EditText
     private lateinit var progress: ProgressBar
-    private lateinit var btnTabs: Button
+    private lateinit var tabCount: TextView
     private lateinit var btnStar: ImageButton
+    private lateinit var urlIcon: android.widget.ImageView
+    private var tabStrip: LinearLayout? = null
+    private var tabScroll: android.widget.HorizontalScrollView? = null
+    private var wide: Boolean? = null
     private lateinit var findBar: LinearLayout
     private lateinit var findText: EditText
     private lateinit var findCount: TextView
@@ -84,32 +88,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
         store = Store(this)
         adBlocker = AdBlocker(this)
-
-        container = findViewById(R.id.webContainer)
-        urlBar = findViewById(R.id.urlBar)
-        progress = findViewById(R.id.progress)
-        btnTabs = findViewById(R.id.btnTabs)
-        btnStar = findViewById(R.id.btnStar)
-        findBar = findViewById(R.id.findBar)
-        findText = findViewById(R.id.findText)
-        findCount = findViewById(R.id.findCount)
-
-        urlBar.setOnEditorActionListener { _, actionId, event ->
-            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_GO || enter) { load(urlBar.text.toString()); true } else false
-        }
-        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (tab.webView.canGoBack()) tab.webView.goBack() }
-        findViewById<ImageButton>(R.id.btnForward).setOnClickListener { if (tab.webView.canGoForward()) tab.webView.goForward() }
-        findViewById<ImageButton>(R.id.btnReload).setOnClickListener { tab.webView.reload() }
-        findViewById<ImageButton>(R.id.btnHome).setOnClickListener { tab.webView.loadUrl(START_URL) }
-        findViewById<Button>(R.id.btnImages).setOnClickListener { grabImages() }
-        findViewById<ImageButton>(R.id.btnMenu).setOnClickListener { showMenu(it) }
-        btnTabs.setOnClickListener { showTabs() }
-        btnStar.setOnClickListener { toggleBookmark() }
-        setupFindBar()
+        bindViews()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -131,6 +112,53 @@ class MainActivity : AppCompatActivity() {
             newTab(START_URL)
         }
         intent?.data?.toString()?.let { newTab(it) }
+    }
+
+    /** Picks the narrow (phone/split-screen) or wide (tablet) layout and wires it up. Called again on resize. */
+    private fun bindViews() {
+        val w = resources.configuration.screenWidthDp >= 600
+        if (wide == w) return
+        wide = w
+        tabOrNull()?.webView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        setContentView(if (w) R.layout.activity_main_wide else R.layout.activity_main)
+
+        container = findViewById(R.id.webContainer)
+        urlBar = findViewById(R.id.urlBar)
+        urlIcon = findViewById(R.id.urlIcon)
+        progress = findViewById(R.id.progress)
+        tabCount = findViewById(R.id.tabCount)
+        btnStar = findViewById(R.id.btnStar)
+        findBar = findViewById(R.id.findBar)
+        findText = findViewById(R.id.findText)
+        findCount = findViewById(R.id.findCount)
+        tabStrip = findViewById(R.id.tabStrip)
+        tabScroll = findViewById(R.id.tabScroll)
+
+        urlBar.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || enter) { load(urlBar.text.toString()); true } else false
+        }
+        urlBar.setOnFocusChangeListener { _, focused ->
+            if (tabOrNull() == null) return@setOnFocusChangeListener
+            if (focused) { urlBar.setText(displayUrl(tab.webView.url)); urlBar.selectAll() } else updateUrlBar()
+        }
+        findViewById<View>(R.id.btnBack).setOnClickListener { if (tab.webView.canGoBack()) tab.webView.goBack() }
+        findViewById<View>(R.id.btnForward).setOnClickListener { if (tab.webView.canGoForward()) tab.webView.goForward() }
+        findViewById<View>(R.id.btnReload).setOnClickListener { tab.webView.reload() }
+        findViewById<View>(R.id.btnHome).setOnClickListener { tab.webView.loadUrl(START_URL) }
+        findViewById<View>(R.id.btnImages).setOnClickListener { grabImages() }
+        findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
+        findViewById<View>(R.id.btnTabs).setOnClickListener { showTabs() }
+        findViewById<View?>(R.id.btnNewTab)?.setOnClickListener { newTab(START_URL); focusUrlBar() }
+        btnStar.setOnClickListener { toggleBookmark() }
+        setupFindBar()
+
+        if (tabOrNull() != null) switchTo(current)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bindViews() // swaps layout when crossing 600dp (rotation, split screen, pop-up window); tabs survive
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -191,6 +219,12 @@ class MainActivity : AppCompatActivity() {
                 if (url.host == START_HOST) {
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(startPageHtml().toByteArray()))
                 }
+                localLibrary(url.toString())?.let { asset ->
+                    t.addLog("LOCAL  served bundled $asset for ${url}")
+                    return WebResourceResponse("application/javascript", "utf-8", 200, "OK",
+                        mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "max-age=86400"),
+                        assets.open("lib/$asset"))
+                }
                 if (store.adBlock && !request.isForMainFrame && adBlocker.isBlocked(url.host)) {
                     t.blocked.incrementAndGet()
                     t.addLog("BLOCKED  ${url.host}  ${url.toString().take(200)}")
@@ -213,15 +247,25 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                t.addLog("NET-ERR  ${error.description} (${error.errorCode})  ${request.url.toString().take(200)}")
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                t.addLog("HTTP ${response.statusCode}  ${request.url.toString().take(200)}")
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 t.blocked.set(0)
                 t.log.clear()
                 if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.VISIBLE }
+                renderTabStrip()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 view.evaluateJavascript(DIAG_JS, null) // fallback when document-start injection isn't supported; no-op otherwise
-                if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.GONE; updateTabsButton() }
+                if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.INVISIBLE }
+                updateTabsButton()
                 if (!url.startsWith(START_URL)) store.addHistory(Entry(view.title ?: url, url))
             }
         }
@@ -230,11 +274,12 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (t !== tabOrNull()) return
                 progress.progress = newProgress
-                progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
+                progress.visibility = if (newProgress < 100) View.VISIBLE else View.INVISIBLE
             }
 
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (t === tabOrNull()) updateUrlBar()
+                renderTabStrip()
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
@@ -302,7 +347,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(tab.webView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tab.webView.requestFocus()
-        progress.visibility = View.GONE
+        progress.visibility = View.INVISIBLE
         updateUrlBar()
         updateTabsButton()
     }
@@ -377,15 +422,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUrlBar() {
-        if (!urlBar.hasFocus()) urlBar.setText(displayUrl(tab.webView.url))
         val url = tab.webView.url
+        // Unfocused: tidy address (no scheme/www). Focused: full URL for editing.
+        if (!urlBar.hasFocus()) urlBar.setText(prettyUrl(displayUrl(url)))
+        urlIcon.setImageResource(if (url != null && url.startsWith("https://") && !url.startsWith(START_URL)) R.drawable.ic_lock else R.drawable.ic_search)
         btnStar.setImageResource(
-            if (url != null && store.isBookmarked(url)) android.R.drawable.btn_star_big_on
-            else android.R.drawable.btn_star_big_off
+            if (url != null && store.isBookmarked(url)) R.drawable.ic_star else R.drawable.ic_star_border
         )
     }
 
-    private fun updateTabsButton() { btnTabs.text = tabs.size.toString() }
+    private fun prettyUrl(u: String) = u.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+
+    private fun updateTabsButton() {
+        tabCount.text = if (tabs.size > 99) "∞" else tabs.size.toString()
+        renderTabStrip()
+    }
+
+    /** Chrome-style tab strip, wide layout only. */
+    private fun renderTabStrip() {
+        val strip = tabStrip ?: return
+        strip.removeAllViews()
+        tabs.forEachIndexed { i, t ->
+            val selected = i == current
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip)
+                setPadding(dp(12), 0, dp(2), 0)
+                setOnClickListener { if (i != current) switchTo(i) }
+            }
+            chip.addView(TextView(this).apply {
+                text = t.title
+                maxWidth = dp(180)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                textSize = 13f
+                setTextColor(getColor(if (selected) R.color.text else R.color.textDim))
+            })
+            chip.addView(ImageButton(this).apply {
+                setImageResource(R.drawable.ic_close)
+                background = null
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                contentDescription = "Close tab"
+                setOnClickListener { closeTab(i) }
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            strip.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(6) })
+        }
+        tabScroll?.post { strip.getChildAt(current)?.let { tabScroll?.requestChildRectangleOnScreen(it, android.graphics.Rect(0, 0, it.width, it.height), false) } }
+    }
 
     private fun focusUrlBar() {
         urlBar.requestFocus()
@@ -731,7 +816,16 @@ ${if (recent.isEmpty()) "" else "<h2>Recently visited</h2><div class=\"grid\">${
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    /** Bundled copy for jQuery 3.x CDN requests, so pages work even when the CDN is unreachable/blocked. */
+    private fun localLibrary(url: String): String? =
+        if (JQUERY_CDN.containsMatchIn(url)) "jquery-3.7.1.min.js" else null
+
     companion object {
+        private val JQUERY_CDN = Regex(
+            "^https?://(ajax\\.googleapis\\.com/ajax/libs/jquery/3\\.[0-9.]+/jquery(\\.min)?\\.js" +
+            "|code\\.jquery\\.com/jquery-3\\.[0-9.]+(\\.min)?\\.js" +
+            "|cdnjs\\.cloudflare\\.com/ajax/libs/jquery/3\\.[0-9.]+/jquery(\\.min)?\\.js" +
+            "|cdn\\.jsdelivr\\.net/npm/jquery@3[0-9.]*/dist/jquery(\\.min)?\\.js)(\\?.*)?$")
         const val START_HOST = "start.simplebrowser.local"
         const val START_URL = "https://$START_HOST/"
         const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +

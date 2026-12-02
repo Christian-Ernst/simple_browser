@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Address pill: lock/search icon, address field, bookmark star -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
+    android:layout_marginStart="6dp" android:layout_marginEnd="6dp"
+    android:background="@drawable/bg_pill" android:gravity="center_vertical"
+    android:orientation="horizontal" android:paddingStart="12dp" android:paddingEnd="2dp">
+
+    <ImageView android:id="@+id/urlIcon"
+        android:layout_width="18dp" android:layout_height="18dp"
+        android:src="@drawable/ic_search" android:importantForAccessibility="no" />
+
+    <EditText android:id="@+id/urlBar"
+        android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+        android:background="@null" android:paddingStart="10dp" android:paddingEnd="6dp"
+        android:hint="Search or enter address" android:imeOptions="actionGo"
+        android:inputType="textUri" android:selectAllOnFocus="true" android:singleLine="true"
+        android:textColor="@color/text" android:textColorHint="@color/textDim" android:textSize="16sp" />
+
+    <ImageButton android:id="@+id/btnStar" style="@style/BarButton"
+        android:layout_width="40dp" android:layout_height="40dp"
+        android:contentDescription="Bookmark" android:tooltipText="Bookmark" android:src="@drawable/ic_star_border" />
+</LinearLayout>

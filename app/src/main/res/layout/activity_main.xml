@@ -1,84 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Narrow layout (phones, split screen < 600dp): address on top, navigation at the bottom -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/bar" android:orientation="vertical">
 
     <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp">
-
-        <ImageButton android:id="@+id/btnBack" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Back" android:src="@android:drawable/ic_media_previous" />
-
-        <ImageButton android:id="@+id/btnForward" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Forward" android:src="@android:drawable/ic_media_next" />
-
-        <ImageButton android:id="@+id/btnReload" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Reload" android:src="@android:drawable/ic_popup_sync" />
-
-        <ImageButton android:id="@+id/btnHome" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Start page" android:src="@android:drawable/ic_menu_view" />
-
-        <EditText android:id="@+id/urlBar"
-            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-            android:hint="Search or enter address" android:imeOptions="actionGo"
-            android:inputType="textUri" android:selectAllOnFocus="true" android:singleLine="true" />
-
-        <ImageButton android:id="@+id/btnStar" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Bookmark" android:src="@android:drawable/btn_star_big_off" />
-
-        <Button android:id="@+id/btnImages" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content" android:layout_height="48dp" android:text="Images" />
-
-        <Button android:id="@+id/btnTabs" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="56dp" android:layout_height="48dp" android:text="1" android:textStyle="bold" />
-
-        <ImageButton android:id="@+id/btnMenu" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="48dp" android:layout_height="48dp"
-            android:contentDescription="Menu" android:src="@android:drawable/ic_menu_more" />
+        android:layout_width="match_parent" android:layout_height="56dp"
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:paddingStart="4dp" android:paddingEnd="4dp">
+        <include layout="@layout/part_url" />
+        <include layout="@layout/part_tabcount" />
+        <ImageButton android:id="@+id/btnMenu" style="@style/BarButton"
+            android:contentDescription="Menu" android:tooltipText="Menu" android:src="@drawable/ic_more" />
     </LinearLayout>
 
     <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent" android:layout_height="3dp"
-        android:max="100" android:visibility="gone" />
+        android:layout_width="match_parent" android:layout_height="2dp"
+        android:max="100" android:progressTint="@color/accent" android:progressBackgroundTint="@android:color/transparent"
+        android:visibility="invisible" />
 
-    <LinearLayout android:id="@+id/findBar"
-        android:layout_width="match_parent" android:layout_height="48dp"
-        android:gravity="center_vertical" android:orientation="horizontal"
-        android:paddingStart="8dp" android:paddingEnd="4dp" android:visibility="gone">
-
-        <EditText android:id="@+id/findText"
-            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-            android:hint="Find in page" android:imeOptions="actionSearch"
-            android:inputType="text" android:singleLine="true" />
-
-        <TextView android:id="@+id/findCount"
-            android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:paddingStart="8dp" android:paddingEnd="8dp" />
-
-        <ImageButton android:id="@+id/findPrev" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="44dp" android:layout_height="44dp"
-            android:contentDescription="Previous" android:src="@android:drawable/arrow_up_float" />
-
-        <ImageButton android:id="@+id/findNext" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="44dp" android:layout_height="44dp"
-            android:contentDescription="Next" android:src="@android:drawable/arrow_down_float" />
-
-        <ImageButton android:id="@+id/findClose" style="?android:attr/borderlessButtonStyle"
-            android:layout_width="44dp" android:layout_height="44dp"
-            android:contentDescription="Close" android:src="@android:drawable/ic_menu_close_clear_cancel" />
-    </LinearLayout>
+    <include layout="@layout/part_find" />
 
     <FrameLayout android:id="@+id/webContainer"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="52dp"
+        android:gravity="center" android:orientation="horizontal">
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1">
+            <ImageButton android:id="@+id/btnBack" style="@style/BarButton" android:layout_gravity="center"
+                android:contentDescription="Back" android:src="@drawable/ic_back" /></FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1">
+            <ImageButton android:id="@+id/btnForward" style="@style/BarButton" android:layout_gravity="center"
+                android:contentDescription="Forward" android:src="@drawable/ic_forward" /></FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1">
+            <ImageButton android:id="@+id/btnHome" style="@style/BarButton" android:layout_gravity="center"
+                android:contentDescription="Start page" android:src="@drawable/ic_home" /></FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1">
+            <ImageButton android:id="@+id/btnImages" style="@style/BarButton" android:layout_gravity="center"
+                android:contentDescription="Image gallery" android:src="@drawable/ic_images" /></FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1">
+            <ImageButton android:id="@+id/btnReload" style="@style/BarButton" android:layout_gravity="center"
+                android:contentDescription="Reload" android:src="@drawable/ic_reload" /></FrameLayout>
+    </LinearLayout>
 </LinearLayout>

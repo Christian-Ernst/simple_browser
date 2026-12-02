@@ -1,0 +1,18 @@
+<resources>
+    <style name="Theme.SimpleBrowser" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/bar</item>
+        <item name="colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@color/bar</item>
+        <item name="android:navigationBarColor">@color/bar</item>
+        <item name="android:windowLightStatusBar">@bool/lightBars</item>
+        <item name="android:textColorHighlight">#553F6FD8</item>
+    </style>
+    <bool name="lightBars">true</bool>
+    <style name="BarButton">
+        <item name="android:layout_width">44dp</item>
+        <item name="android:layout_height">44dp</item>
+        <item name="android:padding">10dp</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+    </style>
+</resources>

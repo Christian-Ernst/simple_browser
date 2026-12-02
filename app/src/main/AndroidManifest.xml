@@ -6,8 +6,8 @@
 
     <application
         android:label="Simple Browser"
-        android:icon="@android:drawable/ic_menu_compass"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.SimpleBrowser"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true">
 
