@@ -2,6 +2,8 @@ package no.ernst.browser
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.content.Intent
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
@@ -35,6 +37,8 @@ class GalleryActivity : AppCompatActivity() {
             if (userAgent != null) userAgentString = userAgent
         }
         webView.webViewClient = WebViewClient()
+        webView.webChromeClient = android.webkit.WebChromeClient() // needed for confirm() dialogs
+        webView.addJavascriptInterface(Bridge(pageUrl, userAgent), "Android")
 
         val json = JSONArray(urls).toString().replace("</", "<\\/")
         val html = HTML.replace("__URLS__", json)
@@ -48,6 +52,28 @@ class GalleryActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    /** Called from the gallery page's buttons. */
+    inner class Bridge(private val pageUrl: String, private val userAgent: String?) {
+        @JavascriptInterface
+        fun save(url: String) = runOnUiThread { Downloads.start(this@GalleryActivity, url, userAgent, pageUrl) }
+
+        @JavascriptInterface
+        fun saveAll(json: String) = runOnUiThread {
+            val arr = JSONArray(json)
+            var ok = 0
+            for (i in 0 until arr.length()) {
+                if (Downloads.start(this@GalleryActivity, arr.getString(i), userAgent, pageUrl, quiet = true)) ok++
+            }
+            android.widget.Toast.makeText(this@GalleryActivity, "Downloading $ok images to Downloads", android.widget.Toast.LENGTH_LONG).show()
+        }
+
+        @JavascriptInterface
+        fun share(url: String) = runOnUiThread {
+            startActivity(Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Share image link"))
+        }
     }
 
     override fun onDestroy() {
@@ -79,20 +105,36 @@ class GalleryActivity : AppCompatActivity() {
   #count { position: fixed; top: 10px; right: 14px; z-index: 6; background: rgba(0,0,0,.6);
            padding: 4px 10px; border-radius: 12px; display: none; }
   #viewer.open ~ #count { display: block; }
+  #bar { display: flex; align-items: center; gap: 12px; }
+  #bar span { flex: 1; }
+  button { background: #333; color: #eee; border: 0; border-radius: 16px; padding: 8px 14px; font-size: 14px; }
+  #tools { position: fixed; bottom: 18px; left: 0; right: 0; z-index: 6; display: none; justify-content: center; gap: 12px; }
+  #viewer.open ~ #tools { display: flex; }
 </style></head>
 <body>
 <div id="bar"></div>
 <div id="grid"></div>
 <div id="viewer"></div>
 <div id="count"></div>
+<div id="tools"><button onclick="Android.save(cur())">Save</button><button onclick="Android.share(cur())">Share</button><button onclick="closeViewer()">Close</button></div>
 <script>
   var urls = __URLS__;
   var grid = document.getElementById('grid'), viewer = document.getElementById('viewer');
   var bar = document.getElementById('bar'), count = document.getElementById('count');
   var loaded = 0, failed = 0, shown = [];
 
+  bar.innerHTML = '<span></span><button id="all">Save all</button>';
+  document.getElementById('all').onclick = function () {
+    var list = visible();
+    if (confirm('Save ' + list.length + ' images to Downloads?')) Android.saveAll(JSON.stringify(list));
+  };
+  function visible() {
+    return Array.prototype.filter.call(grid.children, function (i) { return !i.classList.contains('gone'); })
+                .map(function (i) { return i.src; });
+  }
+  function cur() { return shown[Math.round(viewer.scrollLeft / window.innerWidth)]; }
   function updateBar() {
-    bar.textContent = (urls.length - failed) + ' images' + (failed ? ' (' + failed + ' failed to load)' : '') +
+    bar.firstChild.textContent = (urls.length - failed) + ' images' + (failed ? ' (' + failed + ' hidden)' : '') +
       ' — tap one to view full size';
   }
 
@@ -112,8 +154,7 @@ class GalleryActivity : AppCompatActivity() {
 
   function openViewer(start) {
     viewer.innerHTML = '';
-    shown = Array.prototype.filter.call(grid.children, function (i) { return !i.classList.contains('gone'); })
-                     .map(function (i) { return i.src; });
+    shown = visible();
     var idx = Math.max(0, shown.indexOf(start));
     shown.forEach(function (u) {
       var s = document.createElement('div'); s.className = 'slide';

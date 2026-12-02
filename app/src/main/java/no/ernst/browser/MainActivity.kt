@@ -1,11 +1,18 @@
 package no.ernst.browser
 
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -15,43 +22,131 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    inner class Tab(val webView: WebView) {
+        var desktop = false
+        val blocked = AtomicInteger(0)
+        val title: String get() = webView.title?.takeIf { it.isNotBlank() } ?: displayUrl(webView.url) .ifEmpty { "Start page" }
+    }
+
+    private val tabs = mutableListOf<Tab>()
+    private var current = -1
+    private val tab: Tab get() = tabs[current]
+
+    private lateinit var store: Store
+    private lateinit var adBlocker: AdBlocker
+    private lateinit var container: FrameLayout
     private lateinit var urlBar: EditText
     private lateinit var progress: ProgressBar
-    private lateinit var btnDesktop: Button
+    private lateinit var btnTabs: Button
+    private lateinit var btnStar: ImageButton
+    private lateinit var findBar: LinearLayout
+    private lateinit var findText: EditText
+    private lateinit var findCount: TextView
 
-    private var desktopMode = false
-    private var mobileUserAgent: String = ""
-
+    private var mobileUserAgent = ""
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        store = Store(this)
+        adBlocker = AdBlocker(this)
 
-        webView = findViewById(R.id.webView)
+        container = findViewById(R.id.webContainer)
         urlBar = findViewById(R.id.urlBar)
         progress = findViewById(R.id.progress)
-        btnDesktop = findViewById(R.id.btnDesktop)
+        btnTabs = findViewById(R.id.btnTabs)
+        btnStar = findViewById(R.id.btnStar)
+        findBar = findViewById(R.id.findBar)
+        findText = findViewById(R.id.findText)
+        findCount = findViewById(R.id.findCount)
 
-        with(webView.settings) {
+        urlBar.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || enter) { load(urlBar.text.toString()); true } else false
+        }
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (tab.webView.canGoBack()) tab.webView.goBack() }
+        findViewById<ImageButton>(R.id.btnForward).setOnClickListener { if (tab.webView.canGoForward()) tab.webView.goForward() }
+        findViewById<ImageButton>(R.id.btnReload).setOnClickListener { tab.webView.reload() }
+        findViewById<ImageButton>(R.id.btnHome).setOnClickListener { tab.webView.loadUrl(START_URL) }
+        findViewById<Button>(R.id.btnImages).setOnClickListener { grabImages() }
+        findViewById<ImageButton>(R.id.btnMenu).setOnClickListener { showMenu(it) }
+        btnTabs.setOnClickListener { showTabs() }
+        btnStar.setOnClickListener { toggleBookmark() }
+        setupFindBar()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> exitFullscreen()
+                    findBar.visibility == View.VISIBLE -> closeFind()
+                    tab.webView.canGoBack() -> tab.webView.goBack()
+                    tabs.size > 1 -> closeTab(current)
+                    else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+                }
+            }
+        })
+
+        val (urls, cur) = store.session()
+        if (urls.isNotEmpty()) {
+            urls.forEach { newTab(it, switch = false) }
+            switchTo(cur.coerceIn(0, tabs.size - 1))
+        } else {
+            newTab(START_URL)
+        }
+        intent?.data?.toString()?.let { newTab(it) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.toString()?.let { newTab(it) }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        store.saveSession(tabs.map { it.webView.url ?: START_URL }, current)
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        tabs.forEach { it.webView.destroy() }
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ tabs
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebView(): Tab {
+        val wv = WebView(this)
+        val t = Tab(wv)
+        with(wv.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -62,149 +157,449 @@ class MainActivity : AppCompatActivity() {
             setSupportZoom(true)
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            setSupportMultipleWindows(false) // target=_blank opens in the same view
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = false
         }
-        mobileUserAgent = webView.settings.userAgentString
+        if (mobileUserAgent.isEmpty()) mobileUserAgent = wv.settings.userAgentString
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, true) // dark pages when system is dark
+        }
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url
+                if (url.host == START_HOST) {
+                    return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(startPageHtml().toByteArray()))
+                }
+                if (store.adBlock && !request.isForMainFrame && adBlocker.isBlocked(url.host)) {
+                    t.blocked.incrementAndGet()
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val uri = request.url
                 val scheme = uri.scheme?.lowercase() ?: return false
-                if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob") {
-                    return false
-                }
-                // intent://, mailto:, tel:, market:// etc. -> hand to the system
+                if (scheme in listOf("http", "https", "about", "data", "blob", "javascript")) return false
                 try {
-                    val intent = if (scheme == "intent") {
-                        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                    } else {
-                        Intent(Intent.ACTION_VIEW, uri)
-                    }
+                    val intent = if (scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                    else Intent(Intent.ACTION_VIEW, uri)
                     startActivity(intent)
                 } catch (e: Exception) {
-                    Toast.makeText(this@MainActivity, "No app can open this link", Toast.LENGTH_SHORT).show()
+                    toast("No app can open this link")
                 }
                 return true
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (!urlBar.hasFocus()) urlBar.setText(url)
-                progress.visibility = View.VISIBLE
+                t.blocked.set(0)
+                if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.VISIBLE }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (!urlBar.hasFocus()) urlBar.setText(url)
-                progress.visibility = View.GONE
-                CookieManager.getInstance().flush()
+                if (t === tabOrNull()) { updateUrlBar(); progress.visibility = View.GONE; updateTabsButton() }
+                if (!url.startsWith(START_URL)) store.addHistory(Entry(view.title ?: url, url))
             }
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (t !== tabOrNull()) return
                 progress.progress = newProgress
                 progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
             }
 
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                if (t === tabOrNull()) updateUrlBar()
+            }
+
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (!isUserGesture) { toast("Pop-up blocked"); return false }
+                val nt = newTab(null)
+                (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                val i = tabs.indexOfFirst { it.webView === window }
+                if (i >= 0) closeTab(i)
+            }
+
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                if (customView != null) {
-                    callback.onCustomViewHidden(); return
-                }
+                if (customView != null) { callback.onCustomViewHidden(); return }
                 customView = view
                 customViewCallback = callback
-                (window.decorView as FrameLayout).addView(
-                    view, FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
+                (window.decorView as FrameLayout).addView(view, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             }
 
-            override fun onHideCustomView() {
-                exitFullscreen()
-            }
+            override fun onHideCustomView() = exitFullscreen()
         }
 
-        webView.setDownloadListener { url, _, _, _, _ ->
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (e: ActivityNotFoundException) {
-                Toast.makeText(this, "Can't download this here", Toast.LENGTH_SHORT).show()
-            }
+        wv.setDownloadListener { url, ua, contentDisposition, mime, _ ->
+            Downloads.start(this, url, ua, wv.url, contentDisposition, mime)
         }
-
-        urlBar.setOnEditorActionListener { _, actionId, event ->
-            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_GO || enter) {
-                load(urlBar.text.toString())
-                true
-            } else false
+        wv.setFindListener { active, total, done ->
+            if (done) findCount.text = if (total == 0) "0/0" else "${active + 1}/$total"
         }
+        wv.setOnLongClickListener { onLongPress(t) }
+        return t
+    }
 
-        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (webView.canGoBack()) webView.goBack() }
-        findViewById<ImageButton>(R.id.btnForward).setOnClickListener { if (webView.canGoForward()) webView.goForward() }
-        findViewById<ImageButton>(R.id.btnReload).setOnClickListener { webView.reload() }
-        findViewById<Button>(R.id.btnImages).setOnClickListener { grabImages() }
-        btnDesktop.setOnClickListener { toggleDesktop() }
+    private fun tabOrNull(): Tab? = tabs.getOrNull(current)
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    customView != null -> exitFullscreen()
-                    webView.canGoBack() -> webView.goBack()
-                    else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
-                }
-            }
+    private fun newTab(url: String?, switch: Boolean = true): Tab {
+        val t = createWebView()
+        tabs.add(t)
+        if (url != null) t.webView.loadUrl(url)
+        if (switch) switchTo(tabs.size - 1) else updateTabsButton()
+        return t
+    }
+
+    private fun switchTo(index: Int) {
+        closeFind()
+        current = index
+        container.removeAllViews()
+        container.addView(tab.webView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tab.webView.requestFocus()
+        progress.visibility = View.GONE
+        updateUrlBar()
+        updateTabsButton()
+    }
+
+    private fun closeTab(index: Int) {
+        val t = tabs.removeAt(index)
+        container.removeView(t.webView)
+        t.webView.destroy()
+        if (tabs.isEmpty()) { current = -1; newTab(START_URL); return }
+        switchTo(when {
+            index < current -> current - 1
+            index == current -> index.coerceAtMost(tabs.size - 1)
+            else -> current
         })
+    }
 
-        val incoming = intent?.data?.toString()
-        when {
-            savedInstanceState != null -> webView.restoreState(savedInstanceState)
-            incoming != null -> load(incoming)
-            else -> load("https://duckduckgo.com")
+    private fun showTabs() {
+        lateinit var dialog: AlertDialog
+        val adapter = object : ArrayAdapter<Tab>(this, 0, tabs) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(4), dp(4), dp(4))
+                }
+                val t = tabs[position]
+                val text = TextView(context).apply {
+                    text = (if (position == current) "▶ " else "") + t.title + "\n" + displayUrl(t.webView.url)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    textSize = 15f
+                }
+                row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val close = ImageButton(context).apply {
+                    setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+                    background = null
+                    isFocusable = false
+                    setOnClickListener { closeTab(position); dialog.dismiss(); if (tabs.size > 1) showTabs() }
+                }
+                row.addView(close, LinearLayout.LayoutParams(dp(48), dp(48)))
+                return row
+            }
         }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Tabs (${tabs.size})")
+            .setAdapter(adapter) { _, which -> switchTo(which) }
+            .setPositiveButton("New tab") { _, _ -> newTab(START_URL); focusUrlBar() }
+            .setNeutralButton("Close others") { _, _ ->
+                val keep = tab
+                tabs.filter { it !== keep }.forEach { it.webView.destroy() }
+                tabs.retainAll { it === keep }
+                switchTo(0)
+            }
+            .create()
+        dialog.show()
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        intent.data?.toString()?.let { load(it) }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        webView.saveState(outState)
-    }
+    // ------------------------------------------------------------------ navigation
 
     private fun load(input: String) {
         val text = input.trim()
         if (text.isEmpty()) return
         val url = when {
-            text.startsWith("http://") || text.startsWith("https://") -> text
+            text.matches(Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) || text.startsWith("about:") -> text
             !text.contains(' ') && text.contains('.') -> "https://$text"
             else -> "https://duckduckgo.com/?q=" + Uri.encode(text)
         }
-        webView.loadUrl(url)
+        tab.webView.loadUrl(url)
         urlBar.clearFocus()
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-            .hideSoftInputFromWindow(urlBar.windowToken, 0)
-        webView.requestFocus()
+        hideKeyboard(urlBar)
+        tab.webView.requestFocus()
+    }
+
+    private fun updateUrlBar() {
+        if (!urlBar.hasFocus()) urlBar.setText(displayUrl(tab.webView.url))
+        val url = tab.webView.url
+        btnStar.setImageResource(
+            if (url != null && store.isBookmarked(url)) android.R.drawable.btn_star_big_on
+            else android.R.drawable.btn_star_big_off
+        )
+    }
+
+    private fun updateTabsButton() { btnTabs.text = tabs.size.toString() }
+
+    private fun focusUrlBar() {
+        urlBar.requestFocus()
+        urlBar.selectAll()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(urlBar, 0)
+    }
+
+    private fun displayUrl(url: String?): String =
+        if (url == null || url.startsWith(START_URL) || url == "about:blank") "" else url
+
+    // ------------------------------------------------------------------ menu
+
+    private fun showMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        val m = popup.menu
+        m.add(0, 1, 0, "New tab")
+        m.add(0, 2, 1, "Bookmarks")
+        m.add(0, 3, 2, "History")
+        m.add(0, 4, 3, "Find in page")
+        m.add(0, 5, 4, "Share page")
+        m.add(0, 6, 5, "Open in other app")
+        m.add(0, 7, 6, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
+        m.add(0, 8, 7, "Block ads (${tab.blocked.get()} blocked here)").apply { isCheckable = true; isChecked = store.adBlock }
+        m.add(0, 9, 8, "Clear browsing data")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> { newTab(START_URL); focusUrlBar() }
+                2 -> showBookmarks()
+                3 -> showHistory()
+                4 -> openFind()
+                5 -> shareText(tab.webView.url ?: "", tab.title)
+                6 -> tab.webView.url?.takeIf { it.startsWith("http") }?.let {
+                    try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(it)), "Open with")) }
+                    catch (e: Exception) { toast("No app found") }
+                }
+                7 -> toggleDesktop()
+                8 -> { store.adBlock = !store.adBlock; toast(if (store.adBlock) "Ad blocking on" else "Ad blocking off"); tab.webView.reload() }
+                9 -> confirmClearData()
+            }
+            true
+        }
+        popup.show()
     }
 
     private fun toggleDesktop() {
-        desktopMode = !desktopMode
-        webView.settings.userAgentString = if (desktopMode) {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        } else {
-            mobileUserAgent
-        }
-        btnDesktop.text = if (desktopMode) "Desktop" else "Mobile"
-        webView.reload()
+        tab.desktop = !tab.desktop
+        tab.webView.settings.userAgentString = if (tab.desktop) DESKTOP_UA else mobileUserAgent
+        tab.webView.reload()
     }
+
+    private fun toggleBookmark() {
+        val url = tab.webView.url ?: return
+        if (!url.startsWith("http")) return
+        if (store.isBookmarked(url)) { store.removeBookmark(url); toast("Bookmark removed") }
+        else { store.addBookmark(Entry(tab.title, url)); toast("Bookmarked") }
+        updateUrlBar()
+    }
+
+    private fun showBookmarks() = showEntryList("Bookmarks", store.bookmarks(),
+        emptyText = "No bookmarks yet. Tap the star next to the address bar to add one.",
+        onDelete = { store.removeBookmark(it.url) })
+
+    private fun showHistory() = showEntryList("History", store.history(),
+        emptyText = "No history yet.",
+        onDelete = null,
+        extraButton = "Clear history" to { store.clearHistory(); toast("History cleared") })
+
+    private fun showEntryList(
+        title: String, entries: MutableList<Entry>, emptyText: String,
+        onDelete: ((Entry) -> Unit)?, extraButton: Pair<String, () -> Unit>? = null
+    ) {
+        if (entries.isEmpty()) {
+            AlertDialog.Builder(this).setTitle(title).setMessage(emptyText).setPositiveButton("OK", null).show()
+            return
+        }
+        val labels = entries.map { it.title.ifBlank { it.url } + "\n" + it.url }.toMutableList()
+        val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply {
+                    maxLines = 2; ellipsize = TextUtils.TruncateAt.END; textSize = 15f
+                }
+        }
+        val list = ListView(this).apply { this.adapter = adapter }
+        val builder = AlertDialog.Builder(this).setTitle(title).setView(list).setNegativeButton("Close", null)
+        extraButton?.let { (label, action) -> builder.setNeutralButton(label) { _, _ -> action() } }
+        val dialog = builder.create()
+        list.setOnItemClickListener { _, _, pos, _ -> dialog.dismiss(); tab.webView.loadUrl(entries[pos].url) }
+        list.setOnItemLongClickListener { _, _, pos, _ ->
+            val e = entries[pos]
+            val options = mutableListOf("Open in new tab", "Copy link", "Share")
+            if (onDelete != null) options.add("Delete")
+            AlertDialog.Builder(this).setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Open in new tab" -> { dialog.dismiss(); newTab(e.url) }
+                    "Copy link" -> copy(e.url)
+                    "Share" -> shareText(e.url, e.title)
+                    "Delete" -> { onDelete?.invoke(e); entries.removeAt(pos); labels.removeAt(pos); adapter.notifyDataSetChanged(); updateUrlBar() }
+                }
+            }.show()
+            true
+        }
+        dialog.show()
+    }
+
+    private fun confirmClearData() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear browsing data?")
+            .setMessage("Deletes history, cookies (you'll be logged out of sites), cache and site storage. Bookmarks are kept.")
+            .setPositiveButton("Clear") { _, _ ->
+                store.clearHistory()
+                CookieManager.getInstance().removeAllCookies(null)
+                WebStorage.getInstance().deleteAllData()
+                tabs.forEach { it.webView.clearCache(true); it.webView.clearHistory() }
+                toast("Browsing data cleared")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------ find in page
+
+    private fun setupFindBar() {
+        findText.setOnEditorActionListener { _, _, _ -> tab.webView.findNext(true); hideKeyboard(findText); true }
+        findText.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val q = s?.toString() ?: ""
+                if (q.isEmpty()) { tab.webView.clearMatches(); findCount.text = "" } else tab.webView.findAllAsync(q)
+            }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        findViewById<ImageButton>(R.id.findNext).setOnClickListener { tab.webView.findNext(true) }
+        findViewById<ImageButton>(R.id.findPrev).setOnClickListener { tab.webView.findNext(false) }
+        findViewById<ImageButton>(R.id.findClose).setOnClickListener { closeFind() }
+    }
+
+    private fun openFind() {
+        findBar.visibility = View.VISIBLE
+        findText.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(findText, 0)
+    }
+
+    private fun closeFind() {
+        if (findBar.visibility != View.VISIBLE) return
+        findBar.visibility = View.GONE
+        findText.setText("")
+        tabOrNull()?.webView?.clearMatches()
+        hideKeyboard(findText)
+    }
+
+    // ------------------------------------------------------------------ long press
+
+    private fun onLongPress(t: Tab): Boolean {
+        val r = t.webView.hitTestResult
+        val extra = r.extra ?: return false
+        when (r.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu(extra)
+            WebView.HitTestResult.IMAGE_TYPE -> imageMenu(extra, null)
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val msg = Handler(Looper.getMainLooper()) { m ->
+                    imageMenu(extra, m.data.getString("url")); true
+                }.obtainMessage()
+                t.webView.requestFocusNodeHref(msg)
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun linkMenu(url: String) {
+        val options = arrayOf("Open in new tab", "Open in background tab", "Copy link", "Share link", "Download link")
+        AlertDialog.Builder(this).setTitle(url).setItems(options) { _, which ->
+            when (which) {
+                0 -> newTab(url)
+                1 -> { newTab(url, switch = false); toast("Opened in background") }
+                2 -> copy(url)
+                3 -> shareText(url, null)
+                4 -> Downloads.start(this, url, tab.webView.settings.userAgentString, tab.webView.url)
+            }
+        }.show()
+    }
+
+    private fun imageMenu(src: String, link: String?) {
+        val options = mutableListOf("Save image", "Open image in new tab", "Copy image link", "Share image link")
+        if (!link.isNullOrEmpty() && link != src) options.addAll(listOf("Open link in new tab", "Copy link"))
+        AlertDialog.Builder(this).setItems(options.toTypedArray()) { _, which ->
+            when (options[which]) {
+                "Save image" -> Downloads.start(this, src, tab.webView.settings.userAgentString, tab.webView.url)
+                "Open image in new tab" -> newTab(src)
+                "Copy image link" -> copy(src)
+                "Share image link" -> shareText(src, null)
+                "Open link in new tab" -> newTab(link!!)
+                "Copy link" -> copy(link!!)
+            }
+        }.show()
+    }
+
+    // ------------------------------------------------------------------ images
+
+    private fun grabImages() {
+        tab.webView.evaluateJavascript(GRAB_JS) { result ->
+            val urls = try {
+                val arr = JSONArray(JSONArray("[$result]").getString(0))
+                (0 until arr.length()).map { arr.getString(it) }
+            } catch (e: Exception) { emptyList() }
+            if (urls.isEmpty()) { toast("No images found on this page"); return@evaluateJavascript }
+            startActivity(Intent(this, GalleryActivity::class.java).apply {
+                putStringArrayListExtra(GalleryActivity.EXTRA_URLS, ArrayList(urls.filter { it.length < 4000 }.take(500)))
+                putExtra(GalleryActivity.EXTRA_PAGE_URL, tab.webView.url ?: "about:blank")
+                putExtra(GalleryActivity.EXTRA_USER_AGENT, tab.webView.settings.userAgentString)
+            })
+        }
+    }
+
+    // ------------------------------------------------------------------ start page
+
+    private fun startPageHtml(): String {
+        fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        fun tiles(list: List<Entry>) = list.joinToString("") {
+            val host = Uri.parse(it.url).host?.removePrefix("www.") ?: it.url
+            "<a class=\"tile\" href=\"${esc(it.url)}\"><b>${esc(host.take(1).uppercase())}</b>" +
+                "<span>${esc(it.title.ifBlank { host })}</span><small>${esc(host)}</small></a>"
+        }
+        val bookmarks = store.bookmarks()
+        val bookmarkUrls = bookmarks.map { it.url }.toSet()
+        val recent = store.history().filter { it.url !in bookmarkUrls }.distinctBy { Uri.parse(it.url).host }.take(8)
+        return """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Start page</title><style>
+:root{color-scheme:light dark}
+body{font-family:sans-serif;margin:0;padding:6vh 4vw;background:Canvas;color:CanvasText}
+form{display:flex;max-width:720px;margin:0 auto 5vh}
+input{flex:1;font-size:20px;padding:14px 18px;border-radius:28px;border:1px solid #8886;background:transparent;color:inherit;outline:none}
+h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;opacity:.6;max-width:960px;margin:28px auto 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;max-width:960px;margin:0 auto}
+.tile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 8px;border-radius:14px;background:#8881;text-decoration:none;color:inherit;overflow:hidden}
+.tile b{width:44px;height:44px;border-radius:50%;background:#5b8def;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px}
+.tile span{font-size:14px;text-align:center;max-height:2.6em;overflow:hidden}
+.tile small{font-size:12px;opacity:.55}
+p{max-width:960px;margin:0 auto;opacity:.6}
+</style></head><body>
+<form action="https://duckduckgo.com/" method="get"><input name="q" placeholder="Search DuckDuckGo" autocomplete="off"></form>
+<h2>Bookmarks</h2>
+${if (bookmarks.isEmpty()) "<p>Tap the star next to the address bar to add bookmarks here.</p>" else "<div class=\"grid\">${tiles(bookmarks)}</div>"}
+${if (recent.isEmpty()) "" else "<h2>Recently visited</h2><div class=\"grid\">${tiles(recent)}</div>"}
+</body></html>"""
+    }
+
+    // ------------------------------------------------------------------ helpers
 
     private fun exitFullscreen() {
         val view = customView ?: return
@@ -215,91 +610,28 @@ class MainActivity : AppCompatActivity() {
         customViewCallback = null
     }
 
-    private fun grabImages() {
-        webView.evaluateJavascript(GRAB_JS) { result ->
-            val urls = try {
-                // evaluateJavascript returns a JSON-encoded string of our JSON array
-                val inner = JSONArray("[$result]").getString(0)
-                val arr = JSONArray(inner)
-                (0 until arr.length()).map { arr.getString(it) }
-            } catch (e: Exception) {
-                emptyList()
-            }
-            if (urls.isEmpty()) {
-                Toast.makeText(this, "No images found on this page", Toast.LENGTH_SHORT).show()
-                return@evaluateJavascript
-            }
-            val intent = Intent(this, GalleryActivity::class.java)
-            intent.putStringArrayListExtra(GalleryActivity.EXTRA_URLS, ArrayList(urls.filter { it.length < 4000 }.take(500)))
-            intent.putExtra(GalleryActivity.EXTRA_PAGE_URL, webView.url ?: "about:blank")
-            intent.putExtra(GalleryActivity.EXTRA_USER_AGENT, webView.settings.userAgentString)
-            startActivity(intent)
-        }
+    private fun copy(text: String) {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", text))
+        toast("Copied")
     }
 
-    override fun onDestroy() {
-        webView.destroy()
-        super.onDestroy()
+    private fun shareText(text: String, subject: String?) {
+        if (text.isEmpty()) return
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        subject?.let { i.putExtra(Intent.EXTRA_SUBJECT, it) }
+        startActivity(Intent.createChooser(i, "Share"))
     }
+
+    private fun hideKeyboard(v: View) =
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     companion object {
-        // Collects every image URL it can find: <img> (incl. lazy-load attributes and the
-        // largest srcset candidate), <picture><source>, links pointing straight at image
-        // files, CSS background images and og:image. Skips tiny icons and tracking pixels.
-        private val GRAB_JS = """
-            (function () {
-              var out = [], seen = {};
-              function abs(u) { try { return new URL(u, document.baseURI).href; } catch (e) { return null; } }
-              function add(u) {
-                if (!u) return;
-                u = String(u).trim();
-                if (!u || u.indexOf('data:image/svg') === 0) return;
-                if (u.indexOf('data:') === 0 && u.length < 2000) return; // lazy-load placeholders
-                var a = u.indexOf('data:') === 0 ? u : abs(u);
-                if (a && !seen[a]) { seen[a] = 1; out.push(a); }
-              }
-              function bestFromSrcset(s) {
-                if (!s) return null;
-                var best = null, bestW = -1;
-                s.split(',').forEach(function (part) {
-                  var bits = part.trim().split(/\s+/);
-                  if (!bits[0]) return;
-                  var w = 1;
-                  if (bits[1]) { var n = parseFloat(bits[1]); if (!isNaN(n)) w = n; }
-                  if (w > bestW) { bestW = w; best = bits[0]; }
-                });
-                return best;
-              }
-              var lazyAttrs = ['data-src','data-original','data-lazy-src','data-full','data-large',
-                               'data-zoom-image','data-hi-res','data-highres','data-image','data-url'];
-              document.querySelectorAll('a[href]').forEach(function (a) {
-                if (/\.(jpe?g|png|gif|webp|avif|bmp)(\?|#|$)/i.test(a.getAttribute('href'))) add(a.getAttribute('href'));
-              });
-              document.querySelectorAll('img').forEach(function (img) {
-                var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
-                if (img.complete && w && h && w < 80 && h < 80) return; // icons, pixels
-                add(bestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset')));
-                lazyAttrs.forEach(function (k) { add(img.getAttribute(k)); });
-                add(img.currentSrc || img.src);
-              });
-              document.querySelectorAll('picture source').forEach(function (s) {
-                add(bestFromSrcset(s.getAttribute('srcset') || s.getAttribute('data-srcset')));
-              });
-              var all = document.querySelectorAll('body *');
-              for (var i = 0; i < all.length && i < 5000; i++) {
-                var bg = getComputedStyle(all[i]).backgroundImage;
-                if (bg && bg !== 'none') {
-                  var r = all[i].getBoundingClientRect();
-                  if (r.width < 80 && r.height < 80) continue;
-                  var m, re = /url\(["']?([^"')]+)["']?\)/g;
-                  while ((m = re.exec(bg))) add(m[1]);
-                }
-              }
-              document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"]').forEach(function (m) {
-                add(m.getAttribute('content'));
-              });
-              return JSON.stringify(out);
-            })();
-        """.trimIndent()
+        const val START_HOST = "start.simplebrowser.local"
+        const val START_URL = "https://$START_HOST/"
+        const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }
